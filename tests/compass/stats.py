@@ -1,7 +1,7 @@
 from pathlib import Path
 import json, math,statistics
 D=Path(__file__).resolve().parent
-for label in ['baseline', 'finalmeter', 'ab-gpt', 'ab-ours2']:
+for label in ['baseline', 'finalmeter', 'ab-gpt', 'ab-ours2', 'easytier']:
     data=[json.loads((D/f'{label}-{i}.json').read_text()) for i in range(2)]
     rtts=[b[point][0] for b in data for point in ['start','end']]
     print(label,'clock round trips ms',rtts)

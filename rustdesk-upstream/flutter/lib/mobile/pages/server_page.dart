@@ -184,6 +184,7 @@ class _DropDownAction extends StatelessWidget {
 class _ServerPageState extends State<ServerPage> {
   Timer? _updateTimer;
   bool? _compassArbitration;
+  Map<String, dynamic> _easyTierStatus = const {};
 
   @override
   void initState() {
@@ -194,8 +195,22 @@ class _ServerPageState extends State<ServerPage> {
       });
     } else {
       _loadCompassArbitration();
+      _loadEasyTierStatus();
+      _updateTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        _loadEasyTierStatus();
+      });
     }
     gFFI.serverModel.checkAndroidPermission();
+  }
+
+  Future<void> _loadEasyTierStatus() async {
+    try {
+      final raw =
+          await gFFI.invokeMethodWithResult<dynamic>('easytier_status');
+      if (mounted && raw is Map) {
+        setState(() => _easyTierStatus = Map<String, dynamic>.from(raw));
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadCompassArbitration() async {
@@ -219,6 +234,16 @@ class _ServerPageState extends State<ServerPage> {
   Widget build(BuildContext context) {
     checkService();
     if (bind.isIncomingOnly()) {
+      final etRunning = _easyTierStatus['running'] == true;
+      final etConfigured = _easyTierStatus['configured'] != false;
+      final etIp = (_easyTierStatus['localVirtualIp'] as String?) ?? '';
+      final etPeers = (_easyTierStatus['peerCount'] as int?) ?? 0;
+      final etError = (_easyTierStatus['error'] as String?) ?? '';
+      final etSubtitle = !etConfigured
+          ? '未配置，请在设置中填写组网信息'
+          : etRunning
+              ? '已就绪${etIp.isNotEmpty ? " · $etIp" : ""} · 在线对端 $etPeers'
+              : (etError.isNotEmpty ? '异常：$etError' : '正在连接 EasyTier 组网…');
       return ListenableBuilder(
         listenable: gFFI.serverModel,
         builder: (context, child) {
@@ -226,6 +251,15 @@ class _ServerPageState extends State<ServerPage> {
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  etRunning ? Icons.hub : Icons.hub_outlined,
+                  color: etRunning ? Colors.green : Colors.orange,
+                ),
+                title: const Text('EasyTier 组网'),
+                subtitle: Text(etSubtitle),
+              ),
               PermissionRow(
                 translate('Input Control'),
                 model.inputOk,

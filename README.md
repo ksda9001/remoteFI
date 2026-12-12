@@ -1,44 +1,45 @@
 # 指南针 · Android 双端远控
 
-「指南针」是一套基于 RustDesk 的 Android 对 Android 远控应用。设备 A 安装受控端，其他 Android 设备安装控制端。项目验收目标是至少两台已授权的控制端同时看见 A 的同一个屏幕，并且每台都能操作 A。传输使用 RustDesk 视频流，首选 H.265，兼容条件满足时可用 AV1。设备通过 Tailscale 私网直连，默认 TCP `21118`。
+「指南针」是一套基于 RustDesk 与内置 EasyTier（`v2.7.1`）的 Android 对 Android 远控应用。设备 A 安装受控端，其他 Android 设备安装控制端。项目验收目标是至少两台控制端同时看见 A 的同一个屏幕，并且每台都能操作 A。传输使用 RustDesk 视频流（首选 H.265，兼容条件满足时可用 AV1），组网由内置 EasyTier 加密虚拟网络承载，**无需安装外部 VPN/Tailscale 客户端，无需自建中心服务器，无需 Android `VpnService` 权限**。
 
-**2026-12-12 交付**　先读[最新修复、性能剖析与复测报告](指南针-修复复测.md)。Android 16 模拟器已完成 AV1 双控、仲裁开关、单台撤销、恢复授权，以及状态栏/端内双重停止分享测试。经逐阶段性能剖析并完成 7 项零拷贝/防多余 flush/轻量滤波/节流放宽修复后，同会话配对延迟由 `374.0 ms`（P95 `530 ms`）降至 `338.5 ms`（P95 `458 ms`）。最新代码已完成 `x86_64` 与 `arm64-v8a` 全套四包 `-O2` 顺序打包与 16 KB ELF/APK 校验；真机、硬件 H.265、真实 Tailscale 跨网及手势中自然抬手路径仍须实机验证。[安装说明](指南针-安装说明.md) · [构建状态与历史记录](STATUS.md)
+**2026-12-12 交付（内置 EasyTier 无服务器开箱即用版）**　先读[最新修复、EasyTier 集成与复测报告](指南针-修复复测.md)。本次彻底移除了全部 Tailscale 依赖与设置项，将 EasyTier `v2.7.1` 原生 JNI 库（`no_tun = true` + `[[proxy_network]]` + `[[port_forward]]`）直接内置到受控端与控制端 APK 中，通过构建期注入的私密组网凭据与国内可用公共引导节点实现**开箱自动组网与免配置直连**；同时将后台多任务卡片、前台服务通知与通道名称统一改为「指南针」，控制端接入后自动进入边缘到边缘全屏沉浸模式，并修复了轻触抬手 300 ms 延迟/快速连点卡按问题。全套 `x86_64` 与 `arm64-v8a` 四包已完成顺序重打与 16 KB ELF/APK 校验；真实 ARM64 手机、硬件 H.265 及中国 4G/5G NAT4 真机打洞表现仍须实机验收。[安装说明](指南针-安装说明.md) · [构建状态与历史记录](STATUS.md)
 
-## 安装与连接
+## 安装与连接（开箱即用）
 
 | 应用 | 安装设备 | Android 包名 |
 | --- | --- | --- |
 | 受控端 `receiver` | 设备 A | `com.carriez.flutter_hbb.compass.receiver` |
 | 控制端 `controller` | 每台控制设备 | `com.carriez.flutter_hbb.compass.controller` |
 
-两端在启动器中均显示「指南针」。现有调试包命名为 `compass-<receiver 或 controller>-<ABI>-debug.apk`，其中 ARM64 真机用 `arm64-v8a`，x86‑64 模拟器用 `x86_64`。构建和校验方法见下文。
+两端在桌面启动器、最近任务后台切换卡片及系统通知栏中均统一显示「指南针」。本地调试包命名为 `compass-<receiver 或 controller>-<ABI>-debug.apk`，其中 ARM64 真机用 `arm64-v8a`，x86‑64 模拟器用 `x86_64`。
 
-1. 在 A 和所有控制设备上安装官方 Tailscale Android 客户端，让设备加入同一个可互通的 tailnet。访问规则需要允许指定控制设备访问 A 的 TCP `21118`。
-2. 在 A 的指南针设置中保存 A 的 Tailscale IPv4，把每台控制端的 Tailscale IPv4 逐行加入「已授权控制端」。开启输入控制，并按 Android 系统指引启用「指南针远程控制」无障碍服务。
-3. 在 A 开始分享并同意 Android 的整屏录屏请求，然后打开要被控制的应用。
-4. 每台控制端首次保存 A 的 Tailscale IPv4。以后打开 App 会尝试自动连接，连接后界面只显示 A 的画面，Android 返回键可断开。
+1. **受控端（设备 A）**：安装同批构建的 `receiver` APK。打开「指南针」后自动启动内置 EasyTier 组网并弹出 Android 系统整屏录屏确认，同意共享并在「共享屏幕」页按系统引导开启「指南针远程控制」无障碍服务，随后切到待控制的应用即可。
+2. **控制端（其他 Android 设备）**：安装同批构建的 `controller` APK。**无需任何配置或手动点击**，打开「指南针」后自动加入同一 EasyTier 私密组网，发现受控端后自动直连并直接进入边缘到边缘全屏控制画面；按 Android 返回键可断开会话。
+3. **可选自定义组网与即时踢人**：如需隔离不同分组或撤销旧设备访问权限，可在两端「设置 → EasyTier 组网 → 网络名称与密钥」修改网络名称、密钥或引导节点（每行一个 URI）。修改受控端密钥会**立即断开所有旧控制端**，点「恢复默认组网配置」可随时切回构建默认配置。
 
-名单内的设备在 A 分享期间自动获准，无逐次邀请或应用内会话限时。受控端的设置用于维护名单，本机或 Android 系统可以停止分享。录屏确认、分享指示和前台服务通知由 Android 管理。现有直连路径无需配置公网端口，也无需运行 hbbs/hbbr。[官方 Tailscale Android 文档](https://tailscale.com/docs/install/android)
+受控端直连监听仅绑定本机回环 `127.0.0.1:21118`（仅允许来自内置 EasyTier `[[proxy_network]]` 的加密转发流量），不对外开放任何局域网或公网端口；停止共享（应用内或 Android 系统状态栏）后立即关闭监听与全部会话。录屏确认、分享指示和前台服务通知均保留 Android 系统原机制。
 
 ## 代码地图
 
 | 路径 | 当前职责 |
 | --- | --- |
 | [rustdesk-upstream/](rustdesk-upstream/) | 完整的 RustDesk 客户端源码快照和指南针适配，后续功能在这里开发 |
-| [flutter/android/app/build.gradle](rustdesk-upstream/flutter/android/app/build.gradle) · [AndroidManifest.xml](rustdesk-upstream/flutter/android/app/src/main/AndroidManifest.xml) | 双端 flavor、包名、ABI 和受控端组件开关 |
-| [Flutter 移动端页面](rustdesk-upstream/flutter/lib/mobile/pages/) · [tailnet 地址解析](rustdesk-upstream/flutter/lib/common/formatter/tailnet_endpoint.dart) | `home_page.dart` 自动连接，`settings_page.dart` 配置地址和名单，`server_page.dart` 管理本地分享和仲裁，`remote_page.dart` 显示远程屏幕 |
-| [Android Kotlin 层](rustdesk-upstream/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/) | `MainApplication.kt` 设置角色，`MainActivity.kt` 连接 Flutter 和系统授权，`MainService.kt` 管理 MediaProjection，`InputService.kt` 和 `CompassGestures.kt` 分派手势 |
-| [ffi.kt](rustdesk-upstream/flutter/android/app/src/main/kotlin/ffi.kt) · [Android Rust 桥](rustdesk-upstream/libs/scrap/src/android/ffi.rs) | Kotlin 和 Rust 之间的 JNI 方法与连接 ID 传递 |
-| [rendezvous_mediator.rs](rustdesk-upstream/src/rendezvous_mediator.rs) · [common.rs](rustdesk-upstream/src/common.rs) · [connection.rs](rustdesk-upstream/src/server/connection.rs) | 私网直连监听、角色和录屏状态、按对端地址授权、现有会话检查 |
+| [flutter/android/app/build.gradle](rustdesk-upstream/flutter/android/app/build.gradle) · [AndroidManifest.xml](rustdesk-upstream/flutter/android/app/src/main/AndroidManifest.xml) | 双端 flavor、包名、ABI、构建期 EasyTier 凭据注入（`BuildConfig`）与受控端组件开关 |
+| [EasyTierJNI.kt](rustdesk-upstream/flutter/android/app/src/main/kotlin/com/easytier/jni/EasyTierJNI.kt) · [CompassEasyTier.kt](rustdesk-upstream/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/CompassEasyTier.kt) | EasyTier `v2.7.1` JNI 桥接与 `no_tun` 组网管理（受控端 `[[proxy_network]]`、控制端 `[[port_forward]]`、状态/配置持久化） |
+| [Flutter 移动端页面](rustdesk-upstream/flutter/lib/mobile/pages/) | `home_page.dart` 开箱自动组网与自连，`settings_page.dart` EasyTier 状态查看/改密/恢复默认，`server_page.dart` 本地分享、组网状态与手势仲裁，`remote_page.dart` 边缘到边缘全屏沉浸显示 |
+| [Android Kotlin 层](rustdesk-upstream/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/) | `MainApplication.kt` 设置角色并自启 EasyTier，`MainActivity.kt` 设置后台卡片名称/刘海屏全屏/EasyTier 通道与系统授权，`MainService.kt` 管理 MediaProjection 与「指南针」通知，`InputService.kt` 与 `CompassGestures.kt` 分派多端手势 |
+| [remote_input.dart](rustdesk-upstream/flutter/lib/common/widgets/remote_input.dart) · [model.dart](rustdesk-upstream/flutter/lib/models/model.dart) · [input_model.dart](rustdesk-upstream/flutter/lib/models/input_model.dart) | 边缘到边缘全屏触控坐标映射与单指轻触无延迟抬手 |
+| [ffi.kt](rustdesk-upstream/flutter/android/app/src/main/kotlin/ffi.kt) · [Android Rust 桥](rustdesk-upstream/libs/scrap/src/android/ffi.rs) | Kotlin 和 Rust 之间的 JNI 方法、零拷贝帧槽与连接 ID 传递 |
+| [rendezvous_mediator.rs](rustdesk-upstream/src/rendezvous_mediator.rs) · [common.rs](rustdesk-upstream/src/common.rs) · [connection.rs](rustdesk-upstream/src/server/connection.rs) | 受控端严格锁定回环 `127.0.0.1:21118` 监听、录屏状态校验与会话断开 |
 | [codec.rs](rustdesk-upstream/libs/scrap/src/common/codec.rs) | 依据受控端编码能力和客户端解码能力选择公共编码 |
-| [android-mvp/](android-mvp/) · [mvp-core/](mvp-core/) | 早期 Java/TLS 双控原型，含手势测试 App 和 JVM 测试。历史三台模拟器结果对应这一版 |
+| [android-mvp/](android-mvp/) · [mvp-core/](mvp-core/) | 早期 Java/TLS 双控原型，含手势测试 App 和 JVM 测试 |
 
-### RustDesk 版本的关键行为
+### 关键行为说明
 
-- **同屏双控**复用 RustDesk 的屏幕订阅和每连接输入。连接 ID 从 Rust 传到 Android AccessibilityService。受控端处于指南针管理界面时停止接收远程输入，保留设备 A 对分享和授权设置的本地控制。
-- **手势仲裁默认开启**。一个连接开始手势后，其他连接的手势要等它完成或取消才有机会接手。关闭时，另一连接的操作可使 Android 取消当前手势。开关变更在当前手势回调结束后才应用。连接断开时释放它占有的手势状态。
-- **直连和授权条件**由 Android VPN、Rust 监听和会话共同约束。Flutter 输入只接受指定范围内的 IPv4，受控端只绑定已配置的 tailnet 地址。地址失效时不回退到所有网卡。录屏令牌有效并且对端命中名单才能加入，停止分享后关闭监听和会话。
-- **H.265 与 AV1**依赖双方能力。H.265 使用 Android MediaCodec，AV1 使用 RustDesk 的 AOM 路径。多端连接时应观察所有接收端共同支持的编码。APK 包含相应的调用路径和库符号，设备端编码实际启用情况须从会话日志确认。
+- **内置 EasyTier 无服务器打洞**：受控端固定虚拟 IP `10.126.126.1` 并通过 `[[proxy_network]]` 将 `127.0.0.1/32` 映射为 `10.126.127.1/32`（仅 TCP）；控制端开启 `dhcp = true` 并通过 `[[port_forward]]` 将本机 `127.0.0.1:21118` 转发至 `10.126.127.1:21118`。两端全部运行在 `no_tun = true` 用户态 smoltcp 协议栈，不弹窗申请系统 VPN 权限，不抢占用户现有 VPN。
+- **后台与通知名称统一**：`AndroidManifest.xml`、`strings.xml`、`main.dart`（`GetMaterialApp.title`）、`MainActivity.kt`（`TaskDescription`）、`MainService.kt`（通知通道 `compass_service` / 「指南针服务」与前景通知标题「指南针」）、`FloatingWindowService.kt`、`BootReceiver.kt` 均已统一为「指南针」。
+- **控制端全屏与零延迟轻触**：`RemotePage` 立即启用 `SystemUiMode.immersiveSticky`、窗口启用 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`、移除 `SafeArea` 四边留白并同步调整 `CanvasModel.getSize()` 与 `InputModel` 触控坐标；移除鼠标模式专用的 `HoldTapMoveGestureRecognizer` / `DoubleFinerTapGestureRecognizer` 竞争，消除轻触 +300 ms 延迟及快速连点卡按。
+- **同屏双控与手势仲裁**：复用 RustDesk 的屏幕订阅与每连接 ID 输入。受控端处于指南针管理界面时停止接收远程输入；手势仲裁默认开启（一个控制端拖动期间屏蔽其他控制端干扰），可在线切换并在当前手势完成后生效。
 
 ## 获取完整源码
 
@@ -48,75 +49,65 @@ cd remoteFI
 git submodule status
 ```
 
-已经克隆的仓库可以运行 `git submodule update --init --recursive`。RustDesk 上游基线是 `689a3d0e9d2298ba9640ad24c74bcb642ee941fe`。根仓库把 `rustdesk-upstream/` 下的 RustDesk 源码作为普通文件管理，`rustdesk-upstream/libs/hbb_common` 仍是 Git 子模块，锁定在 `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`。请在仓库根目录检查子模块和提交整个项目。改动 RustDesk 层之前，先读随上游保留的工程约定。[上游基线](https://github.com/rustdesk/rustdesk/tree/689a3d0e9d2298ba9640ad24c74bcb642ee941fe) · [RustDesk 工程约定](rustdesk-upstream/AGENTS.md)
+已经克隆的仓库可运行 `git submodule update --init --recursive`。RustDesk 上游基线是 `689a3d0e9d2298ba9640ad24c74bcb642ee941fe`，子模块 `rustdesk-upstream/libs/hbb_common` 锁定在 `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`。改动 RustDesk 层之前请阅读 [RustDesk 工程约定](rustdesk-upstream/AGENTS.md)。
 
 ## 构建指南针
-
-目前记录的成功构建来自 Windows 本地环境。下表用于依版本复现，上游 Android 流程可用于搭建其他构建机。
 
 | 组件 | 已用版本或入口 |
 | --- | --- |
 | Flutter | 3.24.5，按 `flutter/pubspec.lock` 安装 |
 | Rust 与 Cargo | Windows 构建用 Rust 1.95.0，使用 `Cargo.lock` |
+| EasyTier | 官方源码 tag `v2.7.1`（`0d9c52b169dc2112687ddefcf571cd01d383193c`），独立编译 `easytier-android-jni` |
 | Android | SDK Platform 36，Build Tools 36.0.0，NDK r28c `28.2.13676358`，JDK 21，Gradle Wrapper 8.11.1 |
 | Rust Bridge | Flutter Rust Bridge 1.80.1，取同一上游提交的 `bridge-artifact` |
 | Android 媒体依赖 | vcpkg 上游工作流锁定 `9e593bb18ea69cc5095e012465dcd675a822ed0d`，目标 triplet 为 `arm64-android` 或 `x64-android` |
 
-### 1. 恢复桥接源文件和依赖
+### 1. 恢复 RustDesk 桥接源文件与 vcpkg 媒体依赖
 
-使用与上游基线匹配的 `bridge-artifact`。构建时所用归档的 SHA-256 为 `0752C07208856C9CC9FCD8E18B76B8CA39733C215AB6C88AAD03797900A9C94E`。从归档将生成文件恢复到 `rustdesk-upstream/` 下原路径，例如 `src/bridge_generated.rs`、`src/bridge_generated.io.rs`、`flutter/lib/generated_bridge.dart`。若上游产物过期，使用锁定基线的上游桥接工作流重新生成。指南针新增的 Android 角色和录屏接口走手写 JNI。[锁定的桥接产物](https://github.com/rustdesk/rustdesk/actions/runs/48680129274/artifacts/16471966352) · [桥接工作流](rustdesk-upstream/.github/workflows/bridge.yml)
+使用与上游基线匹配的 `bridge-artifact`（SHA-256 `0752C07208856C9CC9FCD8E18B76B8CA39733C215AB6C88AAD03797900A9C94E`）恢复 `src/bridge_generated*.rs` 与 `flutter/lib/generated_bridge.dart`。在 `rustdesk-upstream/flutter/` 运行 `flutter pub get --enforce-lockfile`。按上游工作流准备好对应 ABI 的 vcpkg 依赖（FFmpeg、AOM、libyuv）。Windows 交叉编译需在锁定提交 `ec38ebaf2454269d4c5668a57e3813c6e5541be7` 的 `hwcodec` 应用 [res/hwcodec-android-cross-build.patch](rustdesk-upstream/res/hwcodec-android-cross-build.patch)，并按目标 ABI 编译 `libsodium.a`。
 
-参照上游 Android 工作流安装 Flutter 3.24.5 对应补丁和 vcpkg 依赖。在 `rustdesk-upstream/flutter/` 运行 `flutter pub get --enforce-lockfile`。在有 Bash 构建环境的机器上，可从 `rustdesk-upstream/` 运行 `./flutter/build_android_deps.sh arm64-v8a` 或 `./flutter/build_android_deps.sh x86_64`，脚本需要 `VCPKG_ROOT` 和 `ANDROID_NDK_HOME`。构建 Rust 时，确保 `VCPKG_ROOT/installed` 包含目标 Android triplet 的依赖，尤其是 FFmpeg、AOM 和 libyuv。[Android 上游工作流](rustdesk-upstream/.github/workflows/flutter-build.yml) · [vcpkg 清单](rustdesk-upstream/vcpkg.json)
+### 2. 编译 `librustdesk.so` 与 `libeasytier_android_jni.so`
 
-### 2. 编译对应 ABI 的 Rust 库
+| Android ABI | Rust target | 产物放置路径（均需 16 KB `0x4000` 页对齐） |
+| --- | --- | --- |
+| `arm64-v8a` | `aarch64-linux-android` | `rustdesk-upstream/flutter/android/app/src/main/jniLibs/arm64-v8a/` |
+| `x86_64` | `x86_64-linux-android` | `rustdesk-upstream/flutter/android/app/src/main/jniLibs/x86_64/` |
 
-| Android ABI | Rust target | Rust 构建入口 | Flutter 平台参数 |
-| --- | --- | --- | --- |
-| `arm64-v8a` | `aarch64-linux-android` | `bash flutter/ndk_arm64.sh` | `android-arm64` |
-| `x86_64` | `x86_64-linux-android` | `bash flutter/ndk_x64.sh` | `android-x64` |
+1. **RustDesk 库**：在 `rustdesk-upstream/` 用 NDK r28c 编译目标 ABI（`--lib --features flutter,hwcodec`），strip 后以 `librustdesk.so` 放入上表目录，并复制 NDK 对应 ABI 的 `libc++_shared.so`。
+2. **EasyTier 原生 JNI 库**：克隆 `https://github.com/EasyTier/EasyTier.git` 的 `v2.7.1` 标签到独立目录（不合并进 RustDesk `Cargo.toml`），配置 `PROTOC`、`PROTOC_INCLUDE`、`LIBCLANG_PATH`、`ANDROID_NDK_HOME` 及 `RUSTFLAGS="-C link-arg=--target=<triple>24 -C link-arg=-Wl,-z,max-page-size=16384"`，执行 `cargo build --release --locked --target <triple> -p easytier-android-jni`，用 `llvm-strip --strip-unneeded` 瘦身后以 `libeasytier_android_jni.so` 放入同一 `jniLibs/<ABI>/` 目录。确认 `llvm-readelf -l` 全部 `LOAD` 段为 `Align 0x4000`，且导出 12 个 `Java_com_easytier_jni_EasyTierJNI_*` 符号。
 
-在 `rustdesk-upstream/` 用 `rustup target add <Rust target>` 安装目标，再使用表中的目标脚本。脚本用 `cargo ndk` 构建，锁定依赖并开启 `flutter,hwcodec`。上游工作流使用 cargo-ndk 3.1.2。把输出的 `target/<Rust target>/release/liblibrustdesk.so` 改名为 `librustdesk.so`，放到 `flutter/android/app/src/main/jniLibs/<Android ABI>/`。同目录放入 NDK 对应 ABI 的 `libc++_shared.so`。
+### 3. 注入本地私密组网配置并打包（顺序打包，切勿并行）
 
-Windows 交叉编译需要特别处理以下几项。
+公开仓库**不包含**私密组网名称与密钥。打包前在本地创建（已在 `.gitignore` 中忽略）`compass-easytier.properties`（或通过环境变量 `COMPASS_EASYTIER_NETWORK_NAME` / `COMPASS_EASYTIER_NETWORK_SECRET` / `COMPASS_EASYTIER_PEERS` 注入）：
 
-- 在 Cargo 下载的 `hwcodec` 工作树中确认锁定提交是 `ec38ebaf2454269d4c5668a57e3813c6e5541be7`，应用 [Android 交叉编译补丁](rustdesk-upstream/res/hwcodec-android-cross-build.patch)。补丁使 FFmpeg 和编解码器探测使用 Android 目标配置。
-- 对每个目标，用 NDK 从锁定的 `libsodium-sys` 自带源码构建 `libsodium.a`。在本地 Cargo 配置的 `[target.<Rust target>.sodium]` 节中设置 `rustc-link-lib = ["static=sodium"]` 和 `rustc-link-search = ["native=<该 ABI 的 libsodium.a 所在目录>"]`。Windows 宿主构建脚本使用宿主库。ARM64 triplet 的汇编工具链配置已在仓库里。
-- Gradle 构建需要在 `PATH` 上找到 Cargo 并成功执行 `cargo metadata --locked`，以定位 `rustls-platform-verifier-android` 的 Maven 目录。用副本或独立缓存调试依赖，避免把机器私有路径写进锁文件。[Cargo 构建脚本覆盖](https://doc.rust-lang.org/cargo/reference/build-scripts.html#overriding-build-scripts)
-
-### 3. 分别打包和验签
-
-从 `rustdesk-upstream/flutter/` 构建 ARM64 两个调试 APK。x86‑64 把平台参数换成 `android-x64`。
-
-```sh
-flutter build apk --debug --flavor receiver --target-platform android-arm64 --split-per-abi
-flutter build apk --debug --flavor controller --target-platform android-arm64 --split-per-abi
+```properties
+networkName=your-private-mesh-name
+networkSecret=your-random-secret-key
+peers=tcp://et1.fuis.top:11010,tcp://183.230.36.171:11010,tcp://et-cn-02.kivotos.online:11010,tcp://net.vpspersonxu.xyz:11010
 ```
 
-Windows 实际打包使用 `flutter/android/` 下的 Gradle 任务，ARM64 示例为 `gradlew.bat :app:assembleReceiverDebug :app:assembleControllerDebug -Ptarget-platform=android-arm64 -PcompassBuildAbi=arm64-v8a`。x86‑64 使用 `-Ptarget-platform=android-x64 -PcompassBuildAbi=x86_64`。Flutter APK 通常出现在 `flutter/build/app/outputs/flutter-apk/`，Gradle 直出包出现在 `flutter/build/app/outputs/apk/<flavor>/debug/`。
+随后按单个 ABI 顺序打包（勿同时跑两个 ABI 的 Gradle 构建）：
 
-对两种角色都运行 `apksigner verify --verbose <apk>`、`zipalign -c -P 16 4 <apk>` 和 `aapt dump badging <apk>`。核对包名、ABI 和三个原生库 `libflutter.so`、`librustdesk.so`、`libc++_shared.so`。APK、SDK、缓存、签名文件和本机配置使用本地目录。
+```sh
+# ARM64 真机
+gradlew.bat :app:assembleReceiverDebug :app:assembleControllerDebug -Ptarget-platform=android-arm64 -PcompassBuildAbi=arm64-v8a
+# x86_64 模拟器
+gradlew.bat :app:assembleReceiverDebug :app:assembleControllerDebug -Ptarget-platform=android-x64 -PcompassBuildAbi=x86_64
+```
+
+对四份 APK 均执行 `apksigner verify --verbose`、`zipalign -c -P 16 4` 与 `aapt dump badging`，核对包名、`application-label:'指南针'`、ABI 及四个原生库 `libflutter.so`、`librustdesk.so`、`libeasytier_android_jni.so`、`libc++_shared.so`。
 
 ## 测试与开发交接
 
 | 验证项 | 现在的证据 |
 | --- | --- |
-| 四个 APK 安装产物 | 两个 ABI 各两端（均以最新 `-O2` 编译），签名、16 KB `zipalign` 与 ELF `0x4000` 对齐全通过，详见 [STATUS.md](STATUS.md) |
-| RustDesk x86‑64 联测 | 3 台 Android 16 模拟器已通过静止同入、旋转恢复、仲裁开/关及切换、单端撤销/恢复，以及状态栏与端内停止分享；同会话配对 A/B 中位延迟降为 `338.5 ms` |
-| 受控端系统授权 | 已验证受控端状态栏停止与端内停止均清空 `MediaProjection`、退出监听并触发控制端断开（无残余画面） |
-| 仲裁与零拷贝单测 | Kotlin JVM 手势场景、Rust `VideoFrameRaw`（`tests/compass/slot_test.py`）、Dart 静态分析与 `stats.py` 均通过 |
-| 双控真机、跨网与编码 | ARM64 真机、硬件 H.265 MediaCodec、真实 Tailscale 跨网及手势中自然抬手路径仍待真机验收 |
+| 四个 APK 与四个 `.so` | `x86_64` 与 `arm64-v8a` 各两端，签名、16 KB `zipalign` 与全部 4 份 `.so` ELF `0x4000` 对齐全通过，详见 [STATUS.md](STATUS.md) |
+| 3 模拟器真实 EasyTier 联测 | 无 VPN / 无 `tun0` / 无 Tailscale / 零手动配置，两台控制端 1–2 秒自动通过中国公共 EasyTier 节点发现并接入受控端，边缘到边缘全屏同步且 0 误触 |
+| 后台名称、快触与安全控制 | Recents 与通知栏均显示「指南针」（无 `RustDesk`）；80 ms 轻触 141 ms 完成、快速连点不卡按；改密 1.5 s 内双端断开、恢复默认 1 s 自动重连；端内与系统状态栏停止共享均通过 |
+| 单元测试与静态检查 | Kotlin JVM 手势仲裁（`gestures.ps1`）、Rust `VideoFrameRaw`（`slot_test.py`）、Dart `dart analyze`（0 error / 0 warning）与 `stats.py` 均通过 |
+| 真机待验范围 | ARM64 真机安装、硬件 H.265 `MediaCodec` 协商、中国真实 4G/5G NAT4 下的 EasyTier P2P 打洞与中继延迟、国产 ROM 后台保活仍待真机验收 |
 
-接手时先读 STATUS.md 的「指南针」段，再从上表定位对应代码。保留现有的设备角色、系统本地授权和停止分享入口，避免改动与 Android 双控无关的上游代码。优先按以下顺序验证。
+### 许可说明
 
-1. 用一台受控设备和两台控制设备加入同一个 tailnet。先验证未授权设备不可连接，受控端录屏授权前也不可连接。
-2. 保持两条会话同时打开。让两台控制端分别点击或拖动同一个前台测试 App，记录受控端触控事件和两台控制端的画面变化。
-3. 做交叉长拖动。仲裁开时检查原手势的完整性，关时检查第二个手势能否打断。手势进行中分别测试两种方向的开关切换，检查变更在结束或取消后生效。
-4. 测试一台客户端断开、从名单移除、录屏中止和 Tailnet 地址消失。检查受影响会话是否关闭及其余合法会话是否按预期工作。
-5. 至少让一台真机走独立 Wi‑Fi 或移动数据，根据 RustDesk 会话日志记录真实路径、分辨率、H.265／AV1 协商结果和有无静止帧。
-
-若出现在 App 中能输入但画面不动，先用 `adb -s <serial> shell dumpsys media_projection` 检查 Android 当前投影。早期版本在 Android 16 上曾因第二个录屏虚拟显示接管屏幕而冻结画面。模拟器上可用 `adb -s <serial> exec-out screencap -p` 取单张快照来排查。保持测试记录标注具体 APK 和该轮实际跑到的步骤。
-
-### hbbs、hbbr 与许可
-
-- 官方 Linux x86‑64 服务端 1.1.16 的两个程序在一台无 root、16 KB 页的 Android 16 x86‑64 模拟器执行 `--help` 均出现段错误。ARM64 Android、Termux/PRoot 和原生移植仍未实测。当前指南针使用 tailnet 直连。若后续确实需要按 RustDesk ID 会合或中继，可单独在私网 Linux 主机运行 RustDesk 服务端，并为定制客户端补齐和验证 ID/中继配置。[官方服务端发行版](https://github.com/rustdesk/rustdesk-server/releases/tag/1.1.16) · [RustDesk 自托管文档](https://rustdesk.com/docs/en/self-host/)
-- RustDesk 及此处基于它的改动使用上游 AGPL‑3.0 条款。保留上游许可、版权和依赖声明。Tailscale 客户端独立安装。[RustDesk 许可证](rustdesk-upstream/LICENCE)
+- RustDesk 及此处基于它的改动遵循上游 AGPL‑3.0 许可证（[RustDesk 许可证](rustdesk-upstream/LICENCE)）。
+- EasyTier 遵循上游 LGPL‑3.0 / Apache‑2.0 许可条款（源码见 [EasyTier/EasyTier](https://github.com/EasyTier/EasyTier) `v2.7.1`）。

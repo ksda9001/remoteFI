@@ -3,6 +3,7 @@ package com.carriez.flutter_hbb
 import android.app.Application
 import android.util.Log
 import ffi.FFI
+import kotlin.concurrent.thread
 
 class MainApplication : Application() {
     internal val documentStorage by lazy { DocumentStorage(this) }
@@ -19,5 +20,8 @@ class MainApplication : Application() {
         Log.d(TAG, "App start")
         FFI.configureCompassRole(BuildConfig.COMPASS_RECEIVER)
         FFI.onAppStart(applicationContext)
+        thread(name = "compass-easytier-init") {
+            CompassEasyTier.ensureStarted(applicationContext)
+        }
     }
 }

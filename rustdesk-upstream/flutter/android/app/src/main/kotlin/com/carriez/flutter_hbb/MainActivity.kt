@@ -10,6 +10,7 @@ package com.carriez.flutter_hbb
 import ffi.FFI
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -26,8 +27,6 @@ import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -45,7 +44,6 @@ import kotlin.concurrent.thread
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.Inet4Address
 
 
 class MainActivity : FlutterActivity() {
@@ -262,6 +260,27 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val appLabel = getString(R.string.app_name)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            setTaskDescription(
+                ActivityManager.TaskDescription.Builder()
+                    .setLabel(appLabel)
+                    .build()
+            )
+            if (!BuildConfig.COMPASS_RECEIVER) {
+                val lp = window.attributes
+                lp.layoutInDisplayCutoutMode =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                window.attributes = lp
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            setTaskDescription(ActivityManager.TaskDescription(appLabel))
+        }
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)
@@ -300,26 +319,60 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun activeTailnetAddress(): String? {
-        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        return connectivity.allNetworks.asSequence()
-            .filter { connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
-            .flatMap { connectivity.getLinkProperties(it)?.linkAddresses.orEmpty().asSequence() }
-            .map { it.address }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull {
-                val bytes = it.address
-                val secondOctet = bytes[1].toInt() and 0xff
-                bytes[0].toInt() == 100 && secondOctet in 64..127
-            }?.hostAddress
-    }
-
     private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             if (documentPicker.handle(call, result)) return@setMethodCallHandler
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
-                "active_tailnet_address" -> result.success(activeTailnetAddress())
+                "easytier_ensure_started" -> {
+                    thread(name = "easytier-ensure") {
+                        val status = CompassEasyTier.ensureStarted(applicationContext)
+                        runOnUiThread { result.success(status) }
+                    }
+                }
+                "easytier_status" -> {
+                    thread(name = "easytier-status") {
+                        val status = CompassEasyTier.statusMap(applicationContext)
+                        runOnUiThread { result.success(status) }
+                    }
+                }
+                "easytier_get_config" -> result.success(CompassEasyTier.getConfigMap(applicationContext))
+                "easytier_save_config" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val name = (args?.get("networkName") as? String).orEmpty()
+                    val secret = (args?.get("networkSecret") as? String).orEmpty()
+                    val peers = (args?.get("peers") as? String).orEmpty()
+                    thread(name = "easytier-save") {
+                        if (BuildConfig.COMPASS_RECEIVER) {
+                            FFI.setCompassProjectionReady(false)
+                            Thread.sleep(1100)
+                        }
+                        val status = CompassEasyTier.saveConfig(applicationContext, name, secret, peers)
+                        if (BuildConfig.COMPASS_RECEIVER && MainService.isReady) {
+                            FFI.setCompassProjectionReady(true)
+                        }
+                        runOnUiThread { result.success(status) }
+                    }
+                }
+                "easytier_reset_defaults" -> {
+                    thread(name = "easytier-reset") {
+                        if (BuildConfig.COMPASS_RECEIVER) {
+                            FFI.setCompassProjectionReady(false)
+                            Thread.sleep(1100)
+                        }
+                        val status = CompassEasyTier.resetDefaults(applicationContext)
+                        if (BuildConfig.COMPASS_RECEIVER && MainService.isReady) {
+                            FFI.setCompassProjectionReady(true)
+                        }
+                        runOnUiThread { result.success(status) }
+                    }
+                }
+                "easytier_stop" -> {
+                    thread(name = "easytier-stop") {
+                        CompassEasyTier.stop()
+                        runOnUiThread { result.success(true) }
+                    }
+                }
                 "get_compass_arbitration" -> result.success(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         getSharedPreferences("compass_input", Context.MODE_PRIVATE)

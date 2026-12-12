@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/formatter/tailnet_endpoint.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:get/get.dart';
@@ -91,9 +90,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _allowAutoDisconnect = false;
   var _localIP = "";
   var _directAccessPort = "";
-  var _directAccessTailscaleIp = "";
-  var _tailnetStartupTarget = "";
-  var _compassTailnetPeers = "";
+  Map<String, dynamic> _easyTierStatus = const {};
+  Map<String, dynamic> _easyTierConfig = const {};
   var _fingerprint = "";
   var _buildDate = "";
   var _myId = "";
@@ -113,53 +111,97 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _allowAskForNoteAtEndOfConnection = false;
   var _preventSleepWhileConnected = true;
 
-  Future<void> _editTailscaleIp(BuildContext context) async {
-    final detected = _directAccessTailscaleIp.isEmpty
-        ? await gFFI.invokeMethodWithResult<String>('active_tailnet_address')
-        : null;
+  Future<void> _loadEasyTier({bool ensure = false}) async {
+    if (!isAndroid) return;
+    try {
+      final statusRaw = await gFFI.invokeMethodWithResult<dynamic>(
+        ensure ? 'easytier_ensure_started' : 'easytier_status',
+      );
+      final cfgRaw =
+          await gFFI.invokeMethodWithResult<dynamic>('easytier_get_config');
+      if (!mounted) return;
+      setState(() {
+        if (statusRaw is Map) {
+          _easyTierStatus = Map<String, dynamic>.from(statusRaw);
+        }
+        if (cfgRaw is Map) {
+          _easyTierConfig = Map<String, dynamic>.from(cfgRaw);
+        }
+      });
+    } catch (e) {
+      debugPrint('Failed to load EasyTier settings: $e');
+    }
+  }
+
+  String _easyTierStatusSummary() {
+    final configured = _easyTierStatus['configured'] ??
+        _easyTierConfig['configured'] ??
+        false;
+    if (configured != true) return '未配置';
+    final running = _easyTierStatus['running'] == true;
+    final routeMode = (_easyTierStatus['routeMode'] as String?) ?? '';
+    final localIp = (_easyTierStatus['localVirtualIp'] as String?) ?? '';
+    final peers = (_easyTierStatus['peerCount'] as int?) ?? 0;
+    final error = (_easyTierStatus['error'] as String?) ?? '';
+    if (!running) {
+      return error.isNotEmpty ? '异常：$error' : '启动中';
+    }
+    if (bind.isIncomingOnly()) {
+      return '运行中${localIp.isNotEmpty ? " ($localIp)" : ""} · 对端 $peers';
+    }
+    if (_easyTierStatus['receiverOnline'] == true) {
+      final mode = routeMode == 'p2p' ? 'P2P 直连' : '中继';
+      return '已发现受控端 ($mode)${localIp.isNotEmpty ? " · $localIp" : ""}';
+    }
+    return '搜索受控端中${localIp.isNotEmpty ? " ($localIp)" : ""}';
+  }
+
+  Future<void> _editEasyTierConfig(BuildContext context) async {
+    await _loadEasyTier();
     if (!context.mounted) return;
-    final address = await _selectTailnetAddress(
-      context,
-      detected ?? _directAccessTailscaleIp,
-      title: 'Tailscale IPv4',
-      description: '填写受控端的 Tailscale 地址',
-      allowPort: false,
-    );
-    if (address == null) return;
-    await bind.mainSetOption(
-        key: kOptionDirectAccessTailscaleIp, value: address);
-    if (mounted) setState(() => _directAccessTailscaleIp = address);
-  }
-
-  Future<void> _editStartupTarget(BuildContext context) async {
-    final address = await _selectTailnetAddress(
-      context,
-      _tailnetStartupTarget,
-      title: '启动后自动连接',
-      description: '填写受控端的 Tailscale 地址和可选端口，清空可关闭',
-      allowPort: true,
-    );
-    if (address == null) return;
-    await bind.mainSetLocalOption(key: kLocalTailnetStartupTarget, value: address);
-    if (mounted) setState(() => _tailnetStartupTarget = address);
-  }
-
-  Future<void> _editCompassTailnetPeers(BuildContext context) async {
-    var input = _compassTailnetPeers;
+    var networkName = (_easyTierConfig['networkName'] as String?) ?? '';
+    var networkSecret = (_easyTierConfig['networkSecret'] as String?) ?? '';
+    var peers = (_easyTierConfig['peers'] as String?) ?? '';
     String? error;
-    final peers = await showDialog<String>(
+
+    final saved = await showDialog<Map<String, String>>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('已授权控制端'),
-          content: TextFormField(
-            initialValue: input,
-            onChanged: (value) => input = value,
-            maxLines: 4,
-            decoration: InputDecoration(
-              helperText: '每行填写一台控制端的 Tailscale IPv4，已列出的设备可自动连接',
-              helperMaxLines: 3,
-              errorText: error,
+          title: const Text('EasyTier 组网配置'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  initialValue: networkName,
+                  onChanged: (v) => networkName = v,
+                  decoration: const InputDecoration(
+                    labelText: '网络名称',
+                    helperText: '受控端和控制端需一致',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  initialValue: networkSecret,
+                  onChanged: (v) => networkSecret = v,
+                  decoration: const InputDecoration(
+                    labelText: '网络密钥',
+                    helperText: '修改受控端密钥将立即断开旧控制端',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  initialValue: peers,
+                  onChanged: (v) => peers = v,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    labelText: '引导 / 公共节点（每行一个 URI）',
+                    hintText: 'tcp://et1.fuis.top:11010',
+                    errorText: error,
+                  ),
+                ),
+              ],
             ),
           ),
           actions: [
@@ -169,16 +211,18 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
             TextButton(
               onPressed: () {
-                final addresses = input
-                    .split(RegExp(r'[\s,，]+'))
-                    .where((address) => address.isNotEmpty)
-                    .toSet();
-                if (addresses.every((address) =>
-                    tailnetEndpoint(address, allowPort: false) != null)) {
-                  Navigator.pop(context, addresses.join(' '));
-                } else {
-                  setDialogState(() => error = '请输入有效的 Tailscale IPv4');
+                final n = networkName.trim();
+                final s = networkSecret.trim();
+                final p = peers.trim();
+                if (n.isEmpty || s.isEmpty || p.isEmpty) {
+                  setDialogState(() => error = '网络名称、密钥和节点均不能为空');
+                  return;
                 }
+                Navigator.pop(context, {
+                  'networkName': n,
+                  'networkSecret': s,
+                  'peers': p,
+                });
               },
               child: Text(translate('OK')),
             ),
@@ -186,58 +230,26 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (peers == null) return;
-    await bind.mainSetOption(key: kOptionCompassTailnetPeers, value: peers);
-    if (mounted) setState(() => _compassTailnetPeers = peers);
+    if (saved == null) return;
+    final statusRaw = await gFFI.invokeMethodWithResult<dynamic>(
+      'easytier_save_config',
+      saved,
+    );
+    if (!mounted) return;
+    if (statusRaw is Map) {
+      setState(() => _easyTierStatus = Map<String, dynamic>.from(statusRaw));
+    }
+    await _loadEasyTier();
   }
 
-  Future<String?> _selectTailnetAddress(
-    BuildContext context,
-    String initialAddress, {
-    required String title,
-    required String description,
-    required bool allowPort,
-  }) {
-    var input = initialAddress;
-    String? error;
-    return showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(title),
-          content: TextFormField(
-            initialValue: initialAddress,
-            onChanged: (value) => input = value,
-            autofocus: true,
-            keyboardType: TextInputType.url,
-            decoration: InputDecoration(
-              hintText: allowPort ? '100.x.x.x:21118' : '100.x.x.x',
-              helperText: description,
-              helperMaxLines: 2,
-              errorText: error,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(translate('Cancel')),
-            ),
-            TextButton(
-              onPressed: () {
-                final candidate = input.trim();
-                if (candidate.isEmpty ||
-                    tailnetEndpoint(candidate, allowPort: allowPort) != null) {
-                  Navigator.pop(context, candidate);
-                } else {
-                  setDialogState(() => error = '请输入 Tailscale IPv4 地址');
-                }
-              },
-              child: Text(translate('OK')),
-            ),
-          ],
-        ),
-      ),
-    );
+  Future<void> _resetEasyTierDefaults(BuildContext context) async {
+    final statusRaw =
+        await gFFI.invokeMethodWithResult<dynamic>('easytier_reset_defaults');
+    if (!mounted) return;
+    if (statusRaw is Map) {
+      setState(() => _easyTierStatus = Map<String, dynamic>.from(statusRaw));
+    }
+    await _loadEasyTier();
   }
 
   _SettingsState() {
@@ -263,10 +275,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         bind.mainGetLocalOption(key: kOptionAllowAutoRecordOutgoing));
     _localIP = bind.mainGetOptionSync(key: 'local-ip-addr');
     _directAccessPort = bind.mainGetOptionSync(key: kOptionDirectAccessPort);
-    _directAccessTailscaleIp =
-        bind.mainGetOptionSync(key: kOptionDirectAccessTailscaleIp);
-    _tailnetStartupTarget = bind.mainGetLocalOption(key: kLocalTailnetStartupTarget);
-    _compassTailnetPeers = bind.mainGetOptionSync(key: kOptionCompassTailnetPeers);
     _allowAutoDisconnect = option2bool(kOptionAllowAutoDisconnect,
         bind.mainGetOptionSync(key: kOptionAllowAutoDisconnect));
     _autoDisconnectTimeout =
@@ -296,6 +304,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadEasyTier();
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       var update = false;
@@ -629,7 +638,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     Offstage(
                         offstage: !_enableDirectIPAccess,
                         child: Text(
-                          '${translate("Local Address")}: ${_directAccessTailscaleIp.isEmpty ? _localIP : _directAccessTailscaleIp}${_directAccessPort.isEmpty ? "" : ":$_directAccessPort"}',
+                          '${translate("Local Address")}: $_localIP${_directAccessPort.isEmpty ? "" : ":$_directAccessPort"}',
                           style: Theme.of(context).textTheme.bodySmall,
                         )),
                   ])),
@@ -645,9 +654,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                           ? null
                           : () async {
                               final port = await changeDirectAccessPort(
-                                  _directAccessTailscaleIp.isEmpty
-                                      ? _localIP
-                                      : _directAccessTailscaleIp,
+                                  _localIP,
                                   _directAccessPort);
                               setState(() {
                                 _directAccessPort = port;
@@ -666,24 +673,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 setState(() {});
               },
       ),
-      if (isAndroid)
-        SettingsTile.navigation(
-          title: const Text('Tailscale IPv4'),
-          value: Text(_directAccessTailscaleIp.isEmpty
-              ? translate('Not set')
-              : _directAccessTailscaleIp),
-          onPressed: isOptionFixed(kOptionDirectAccessTailscaleIp)
-              ? null
-              : _editTailscaleIp,
-        ),
-      if (isAndroid && bind.isIncomingOnly())
-        SettingsTile.navigation(
-          title: const Text('已授权控制端'),
-          value: Text(_compassTailnetPeers.isEmpty
-              ? '0 台'
-              : '${_compassTailnetPeers.split(' ').length} 台'),
-          onPressed: _editCompassTailnetPeers,
-        ),
       SettingsTile.switchTile(
         title: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -921,15 +910,36 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               ),
             ],
           ),
+        if (isAndroid)
+          SettingsSection(
+            title: const Text('EasyTier 组网'),
+            tiles: [
+              SettingsTile(
+                title: const Text('组网状态'),
+                leading: const Icon(Icons.hub),
+                value: Text(_easyTierStatusSummary()),
+                onPressed: (_) => _loadEasyTier(ensure: true),
+              ),
+              SettingsTile.navigation(
+                title: const Text('网络名称与密钥'),
+                leading: const Icon(Icons.vpn_key),
+                value: Text(
+                  ((_easyTierConfig['networkName'] as String?) ?? '').isEmpty
+                      ? '未配置'
+                      : (_easyTierConfig['networkName'] as String),
+                ),
+                onPressed: _editEasyTierConfig,
+              ),
+              if (_easyTierConfig['hasBuildDefaults'] == true &&
+                  _easyTierConfig['usingDefaults'] == false)
+                SettingsTile(
+                  title: const Text('恢复默认组网配置'),
+                  leading: const Icon(Icons.restore),
+                  onPressed: _resetEasyTierDefaults,
+                ),
+            ],
+          ),
         SettingsSection(title: Text(translate("Settings")), tiles: [
-          if (isAndroid && !bind.isIncomingOnly())
-            SettingsTile.navigation(
-              title: const Text('启动后自动连接'),
-              value: Text(_tailnetStartupTarget.isEmpty
-                  ? translate('Off')
-                  : _tailnetStartupTarget),
-              onPressed: _editStartupTarget,
-            ),
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),

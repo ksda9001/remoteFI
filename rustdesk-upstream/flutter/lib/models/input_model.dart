@@ -1938,9 +1938,15 @@ class InputModel {
     if (isDesktop || isWebDesktop) {
       return event.position;
     }
+    final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+    if (isAndroid && bind.isOutgoingOnly()) {
+      return Offset(
+        event.localPosition.dx,
+        event.localPosition.dy - adjustY,
+      );
+    }
     final mediaData = MediaQueryData.fromView(
         WidgetsBinding.instance.platformDispatcher.views.first);
-    final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
     return Offset(
       event.localPosition.dx - mediaData.padding.left,
       event.localPosition.dy - mediaData.padding.top - adjustY,

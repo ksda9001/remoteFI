@@ -1252,9 +1252,9 @@ impl Connection<'_> {
                 }
                 _ = second_timer.tick() => {
                     if crate::common::is_compass_receiver()
-                        && !crate::common::compass_tailnet_peer_allowed(&conn.ip)
+                        && !crate::common::compass_local_peer_allowed(&conn.ip)
                     {
-                        conn.on_close("Tailnet access revoked", false).await;
+                        conn.on_close("Compass session closed", false).await;
                         break;
                     }
                     #[cfg(windows)]
@@ -1607,7 +1607,7 @@ impl Connection<'_> {
     async fn on_open(&mut self, addr: SocketAddr) -> bool {
         log::debug!("#{} Connection opened from {}.", self.inner.id, addr);
         if crate::common::is_compass_receiver()
-            && !crate::common::compass_tailnet_peer_allowed(&addr.ip().to_string())
+            && !crate::common::compass_local_peer_allowed(&addr.ip().to_string())
         {
             return false;
         }
@@ -3043,9 +3043,9 @@ impl Connection<'_> {
 
     async fn on_message(&mut self, msg: Message) -> bool {
         if crate::common::is_compass_receiver()
-            && !crate::common::compass_tailnet_peer_allowed(&self.ip)
+            && !crate::common::compass_local_peer_allowed(&self.ip)
         {
-            self.on_close("Tailnet access revoked", false).await;
+            self.on_close("Compass session closed", false).await;
             return false;
         }
         if let Some(message::Union::Misc(misc)) = &msg.union {

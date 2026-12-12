@@ -1415,23 +1415,19 @@ fn get_direct_port() -> i32 {
 async fn direct_server(server: ServerPtr) {
     let mut listener = None;
     let mut port = 0;
-    let mut bind_address = String::new();
     let compass_receiver = crate::common::is_compass_receiver();
     loop {
-        let desired_address = Config::get_option(OPTION_DIRECT_ACCESS_TAILSCALE_IP);
         let disabled = !option2bool(
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
         ) || option2bool("stop-service", &Config::get_option("stop-service"))
-            || (compass_receiver
-                && (desired_address.is_empty() || !crate::common::compass_projection_ready()));
+            || (compass_receiver && !crate::common::compass_projection_ready());
         if !disabled && listener.is_none() {
             port = get_direct_port();
-            bind_address = desired_address.clone();
-            let result = if bind_address.is_empty() {
-                hbb_common::tcp::listen_any(port as _).await
+            let result = if compass_receiver {
+                listen_on_loopback(port as u16).await
             } else {
-                listen_on_tailscale(&bind_address, port as u16).await
+                hbb_common::tcp::listen_any(port as _).await
             };
             match result {
                 Ok(l) => {
@@ -1453,7 +1449,7 @@ async fn direct_server(server: ServerPtr) {
             }
         }
         if let Some(l) = listener.as_mut() {
-            if disabled || port != get_direct_port() || bind_address != desired_address {
+            if disabled || port != get_direct_port() {
                 log::info!("Exit direct access listen");
                 listener = None;
                 if compass_receiver {
@@ -1463,7 +1459,7 @@ async fn direct_server(server: ServerPtr) {
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 if compass_receiver
-                    && !crate::common::compass_tailnet_peer_allowed(&addr.ip().to_string())
+                    && !crate::common::compass_local_peer_allowed(&addr.ip().to_string())
                 {
                     continue;
                 }
@@ -1494,13 +1490,8 @@ async fn direct_server(server: ServerPtr) {
     }
 }
 
-async fn listen_on_tailscale(address: &str, port: u16) -> ResultType<tokio::net::TcpListener> {
-    let ip: std::net::Ipv4Addr = address.parse()?;
-    let [first, second, _, _] = ip.octets();
-    if first != 100 || !(64..=127).contains(&second) {
-        bail!("invalid Tailscale IPv4 address");
-    }
-    Ok(tokio::net::TcpListener::bind((ip, port)).await?)
+async fn listen_on_loopback(port: u16) -> ResultType<tokio::net::TcpListener> {
+    Ok(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?)
 }
 
 enum Sink<'a> {
@@ -1823,11 +1814,10 @@ mod tests {
     use hbb_common::protobuf::Message as _;
 
     #[tokio::test]
-    async fn rejects_non_tailnet_addresses_before_listening() {
-        for address in ["127.0.0.1", "0.0.0.0", "100.63.1.2", "100.128.1.2"] {
-            let error = super::listen_on_tailscale(address, 0).await.unwrap_err();
-            assert!(error.downcast_ref::<std::io::Error>().is_none());
-        }
+    async fn compass_loopback_listener_binds_localhost_only() {
+        let listener = super::listen_on_loopback(0).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(addr.ip().is_loopback());
     }
 
     #[tokio::test]

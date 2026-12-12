@@ -11,3 +11,5 @@
 *.keystore
 local.properties
 key.properties
+compass-easytier.properties
+*.so

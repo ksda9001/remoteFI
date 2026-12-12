@@ -2754,19 +2754,13 @@ pub(crate) fn compass_projection_ready() -> bool {
     COMPASS_PROJECTION_READY.load(std::sync::atomic::Ordering::Acquire)
 }
 
-pub(crate) fn compass_tailnet_peer_allowed(address: &str) -> bool {
+pub(crate) fn compass_local_peer_allowed(address: &str) -> bool {
     if !compass_projection_ready() {
         return false;
     }
-    let Ok(ip) = address.parse::<std::net::Ipv4Addr>() else {
-        return false;
-    };
-    let [first, second, _, _] = ip.octets();
-    first == 100
-        && (64..=127).contains(&second)
-        && hbb_common::config::Config::get_option(base::config::keys::OPTION_COMPASS_TAILNET_PEERS)
-            .split_whitespace()
-            .any(|peer| peer == address)
+    address
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub fn verify_login(_raw: &str, _id: &str) -> bool {

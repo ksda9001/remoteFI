@@ -1,12 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/formatter/tailnet_endpoint.dart';
 import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
 import '../../common.dart';
 import '../../common/widgets/chat_page.dart';
-import '../../consts.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import 'connection_page.dart';
@@ -34,28 +33,103 @@ class HomePageState extends State<HomePage> {
   bool get isChatPageCurrentTab => isAndroid
       ? _selectedIndex == _chatPageTabIndex
       : false; // change this when ios have chat page
-  String? get _compassTarget =>
-      tailnetEndpoint(bind.mainGetLocalOption(key: kLocalTailnetStartupTarget));
+  static const String _compassLocalTarget = '127.0.0.1:21118';
+  final ValueNotifier<Map<String, dynamic>> _easyTierStatus =
+      ValueNotifier<Map<String, dynamic>>(const {});
+  Timer? _easyTierPollTimer;
   bool _connectingCompass = false;
+  bool _autoConnectTriggered = false;
 
-  Future<void> _connectCompass(String target) async {
+  Future<Map<String, dynamic>> _fetchEasyTierStatus(
+      {bool ensure = false}) async {
+    try {
+      final raw = await gFFI.invokeMethodWithResult<dynamic>(
+        ensure ? 'easytier_ensure_started' : 'easytier_status',
+      );
+      if (raw is Map) {
+        final mapped = Map<String, dynamic>.from(raw);
+        if (mounted) {
+          _easyTierStatus.value = mapped;
+        }
+        return mapped;
+      }
+    } catch (e) {
+      debugPrint('EasyTier status error: $e');
+    }
+    return _easyTierStatus.value;
+  }
+
+  Future<void> _connectCompass({bool fromAuto = false}) async {
     if (_connectingCompass) return;
     _connectingCompass = true;
     try {
-      final localAddress =
-          await gFFI.invokeMethodWithResult<String>('active_tailnet_address');
+      var status = await _fetchEasyTierStatus(ensure: true);
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      if (localAddress == null ||
-          tailnetEndpoint(localAddress, allowPort: false) == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请先连接 Tailscale')),
-        );
+      final configured = status['configured'] == true;
+      if (!configured) {
+        if (!fromAuto) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('请先在设置中配置 EasyTier 组网')),
+          );
+          setState(() => _selectedIndex = _pages.length - 1);
+        }
         return;
       }
-      await connect(context, target);
+      var receiverOnline = status['receiverOnline'] == true;
+      if (!receiverOnline && !fromAuto) {
+        for (var i = 0; i < 15; i++) {
+          await Future.delayed(const Duration(seconds: 1));
+          if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+          status = await _fetchEasyTierStatus();
+          if (status['receiverOnline'] == true) {
+            receiverOnline = true;
+            break;
+          }
+        }
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!receiverOnline) {
+        if (!fromAuto) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('尚未发现受控端，请确认受控端已打开指南针')),
+          );
+        }
+        return;
+      }
+      await connect(context, _compassLocalTarget);
     } finally {
       _connectingCompass = false;
     }
+  }
+
+  void _startControllerEasyTierLoop() {
+    _fetchEasyTierStatus(ensure: true).then((status) {
+      if (!mounted) return;
+      if (status['receiverOnline'] == true &&
+          !_autoConnectTriggered &&
+          _selectedIndex == 0 &&
+          !gFFI.serverModel.isStart &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _autoConnectTriggered = true;
+        _connectCompass(fromAuto: true);
+      }
+    });
+    _easyTierPollTimer?.cancel();
+    _easyTierPollTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (!mounted) return;
+      final status = await _fetchEasyTierStatus();
+      if (!mounted) return;
+      if (status['receiverOnline'] == true &&
+          !_autoConnectTriggered &&
+          !_connectingCompass &&
+          _selectedIndex == 0 &&
+          !gFFI.serverModel.isStart &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _autoConnectTriggered = true;
+        _connectCompass(fromAuto: true);
+      }
+    });
   }
 
   void refreshPages() {
@@ -69,46 +143,45 @@ class HomePageState extends State<HomePage> {
     super.initState();
     initPages();
     if (isAndroid && bind.isIncomingOnly()) {
-      final address = tailnetEndpoint(
-        bind.mainGetOptionSync(key: kOptionDirectAccessTailscaleIp),
-        allowPort: false,
-      );
-      final peers = bind.mainGetOptionSync(key: kOptionCompassTailnetPeers);
-      if (address != null && peers.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-            gFFI.serverModel.startCompassReceiver();
-          }
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final status = await _fetchEasyTierStatus(ensure: true);
+        if (mounted &&
+            status['configured'] == true &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          gFFI.serverModel.startCompassReceiver();
+        }
+      });
     } else if (isAndroid && bind.isOutgoingOnly()) {
-      final target = _compassTarget;
-      if (target != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted &&
-              _selectedIndex == 0 &&
-              !gFFI.serverModel.isStart &&
-              ModalRoute.of(context)?.isCurrent == true) {
-            _connectCompass(target);
-          }
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _startControllerEasyTierLoop();
+        }
+      });
     }
+  }
+
+  @override
+  void dispose() {
+    _easyTierPollTimer?.cancel();
+    _easyTierStatus.dispose();
+    super.dispose();
   }
 
   void initPages() {
     _pages.clear();
     if (isAndroid && bind.isOutgoingOnly()) {
       _pages.add(_CompassConnectionPage(
+        statusListenable: _easyTierStatus,
         onConnect: () {
-          final target = _compassTarget;
-          if (target == null) {
+          final configured = _easyTierStatus.value['configured'] != false;
+          if (!configured) {
             setState(() => _selectedIndex = _pages.length - 1);
           } else {
-            _connectCompass(target);
+            _connectCompass();
           }
         },
-        hasTarget: () => _compassTarget != null,
+        onOpenSettings: () =>
+            setState(() => _selectedIndex = _pages.length - 1),
       ));
     } else if (!bind.isIncomingOnly()) {
       _pages.add(ConnectionPage(
@@ -221,12 +294,14 @@ class HomePageState extends State<HomePage> {
 
 class _CompassConnectionPage extends StatelessWidget implements PageShape {
   const _CompassConnectionPage({
+    required this.statusListenable,
     required this.onConnect,
-    required this.hasTarget,
+    required this.onOpenSettings,
   });
 
+  final ValueNotifier<Map<String, dynamic>> statusListenable;
   final VoidCallback onConnect;
-  final bool Function() hasTarget;
+  final VoidCallback onOpenSettings;
 
   @override
   String get title => '连接';
@@ -239,11 +314,50 @@ class _CompassConnectionPage extends StatelessWidget implements PageShape {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: ElevatedButton(
-        onPressed: onConnect,
-        child: Text(hasTarget() ? '连接受控端' : '设置受控端地址'),
-      ),
+    return ValueListenableBuilder<Map<String, dynamic>>(
+      valueListenable: statusListenable,
+      builder: (context, status, _) {
+        final configured = status['configured'] != false;
+        final running = status['running'] == true;
+        final receiverOnline = status['receiverOnline'] == true;
+        final routeMode = (status['routeMode'] as String?) ?? '';
+        final error = (status['error'] as String?) ?? '';
+
+        String summary;
+        if (!configured) {
+          summary = '尚未配置 EasyTier 组网，请前往设置填写网络名称与密钥';
+        } else if (receiverOnline) {
+          final modeLabel = routeMode == 'p2p' ? 'P2P 直连' : '公共节点中继';
+          summary = 'EasyTier 已发现受控端（$modeLabel）';
+        } else if (running) {
+          summary = '正在通过 EasyTier 自动搜索受控端…';
+        } else if (error.isNotEmpty) {
+          summary = 'EasyTier 组网异常：$error';
+        } else {
+          summary = '正在启动 EasyTier 组网…';
+        }
+
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  summary,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton(
+                  onPressed: configured ? onConnect : onOpenSettings,
+                  child: Text(configured ? '连接受控端' : '配置 EasyTier 组网'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
