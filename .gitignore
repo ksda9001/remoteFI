@@ -1,0 +1,13 @@
+/.work/
+/.c/
+/release/
+/android-mvp/build/
+/mvp-core/out/
+/sol-*.log
+/sol-*.jsonl
+*.apk
+*.aab
+*.jks
+*.keystore
+local.properties
+key.properties
