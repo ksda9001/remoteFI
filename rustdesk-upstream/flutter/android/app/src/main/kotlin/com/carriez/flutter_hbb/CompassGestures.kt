@@ -67,7 +67,8 @@ internal class CompassGestures(private val service: InputService, initialMode: B
                 cursor[client] = moved
                 if (active?.kind == kind) update(active, moved)
             }
-            LEFT_DOWN -> begin(Gesture(client, kind, point))
+            // Older controllers can repeat DOWN when a press resolves to a tap or pan.
+            LEFT_DOWN -> if (active?.kind != kind) begin(Gesture(client, kind, point))
             LEFT_UP -> if (active?.kind == kind) end(active)
             RIGHT_UP -> atomicGesture(
                 client, point, point, ViewConfiguration.getLongPressTimeout().toLong() + 100

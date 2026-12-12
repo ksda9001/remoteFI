@@ -895,6 +895,10 @@ class FfiModel with ChangeNotifier {
     final text = evt['text'];
     final link = evt['link'];
 
+    if (isAndroid && title == 'Connection Error' && bind.isOutgoingOnly()) {
+      parent.target?.imageModel.endRemoteDisplay();
+    }
+
     // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
     // it needs naming here too. By its own title, not the type: an explicitly restarted remote
     // device reaches the same type from a path this change does not touch.
@@ -1205,7 +1209,12 @@ class FfiModel with ChangeNotifier {
     waitForImageDialogShow.value = true;
     waitForImageTimer = Timer(Duration(milliseconds: 1500), () {
       if (waitForFirstImage.isTrue && !isRefreshing) {
-        bind.sessionInputOsPassword(sessionId: sessionId, value: '');
+        if (isAndroid && bind.isOutgoingOnly()) {
+          // The desktop wake-up sequence clicks (3, 3), even for an empty password.
+          sessionRefreshVideo(sessionId, pi);
+        } else {
+          bind.sessionInputOsPassword(sessionId: sessionId, value: '');
+        }
       }
     });
     bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
@@ -1456,6 +1465,9 @@ class FfiModel with ChangeNotifier {
             () => parent.target?._applyPendingMonitorRestore());
       }
       if (displays.isNotEmpty) {
+        if (isAndroid && bind.isOutgoingOnly()) {
+          parent.target?.imageModel._displayEnded = false;
+        }
         _reconnects = 1;
         _offlineReconnectStartTime = null;
         resetRestartReconnectState();
@@ -1952,6 +1964,14 @@ class ImageModel with ChangeNotifier {
 
   clearImage() => _image = null;
 
+  bool _displayEnded = false;
+
+  void endRemoteDisplay() {
+    _displayEnded = true;
+    disposeImage();
+    notifyListeners();
+  }
+
   bool _webDecodingRgba = false;
   final List<Uint8List> _webRgbaList = List.empty(growable: true);
   webOnRgba(int display, Uint8List rgba) async {
@@ -1989,6 +2009,7 @@ class ImageModel with ChangeNotifier {
   }
 
   decodeAndUpdate(int display, Uint8List rgba) async {
+    if (_displayEnded) return;
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
     final image = await img.decodeImageFromPixels(
@@ -2003,7 +2024,7 @@ class ImageModel with ChangeNotifier {
       image?.dispose();
       return;
     }
-    await update(image);
+    await update(image, isCurrentSession: () => !_displayEnded);
   }
 
   Future<void> update(ui.Image? image,
@@ -2359,8 +2380,11 @@ class CanvasModel with ChangeNotifier {
       w = w - mediaData.padding.left - mediaData.padding.right;
       // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
       // bottom overlay (e.g. key-help tools) so the canvas is not covered.
+      final keyboardInset = isAndroid && bind.isOutgoingOnly()
+          ? 0.0
+          : mediaData.viewInsets.bottom;
       h = h -
-          mediaData.viewInsets.bottom -
+          keyboardInset -
           (parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ??
               0);
       // Orientation-specific handling:

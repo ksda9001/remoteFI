@@ -41,6 +41,7 @@ struct FrameRaw {
     ready: bool,
     last_update: Instant,
     timeout: Duration,
+    keep_latest: bool,
     enable: bool,
 }
 
@@ -52,6 +53,7 @@ impl FrameRaw {
             ready: false,
             last_update: Instant::now(),
             timeout,
+            keep_latest: false,
             enable: false,
         }
     }
@@ -74,6 +76,16 @@ impl FrameRaw {
     }
 
     fn take<'a>(&mut self, dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
+        // Each new Android capturer starts with an empty destination. An idle
+        // screen may not repaint when the second controller joins.
+        if self.keep_latest {
+            if !self.enable || self.data.is_empty() || (!self.ready && !dst.is_empty()) {
+                return None;
+            }
+            self.ready = false;
+            dst.clone_from(&self.data);
+            return Some(());
+        }
         if self.enable.not() || !self.ready {
             return None;
         }
@@ -170,7 +182,15 @@ pub extern "system" fn Java_ffi_FFI_setFrameRawEnable(
         let name: String = name.into();
         let value = value.eq(&1);
         if name.eq("video") {
-            VIDEO_RAW.lock().unwrap().set_enable(value);
+            // ImageReader may never produce another frame after the UI settles.
+            // This single slot is overwritten on update and cleared on capture stop.
+            let compass = hbb_common::config::HARD_SETTINGS
+                .read()
+                .unwrap()
+                .contains_key(base::config::keys::HARD_COMPASS_ROLE);
+            let mut video = VIDEO_RAW.lock().unwrap();
+            video.keep_latest = compass;
+            video.set_enable(value);
         } else if name.eq("audio") {
             AUDIO_RAW.lock().unwrap().set_enable(value);
         }

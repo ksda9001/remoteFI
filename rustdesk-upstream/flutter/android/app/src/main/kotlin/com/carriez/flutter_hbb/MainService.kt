@@ -258,7 +258,10 @@ class MainService : Service() {
         super.onCreate()
         Log.d(logTag,"MainService onCreate, sdk int:${Build.VERSION.SDK_INT} reuseVirtualDisplay:$reuseVirtualDisplay")
         FFI.init(this)
-        HandlerThread("Service", Process.THREAD_PRIORITY_BACKGROUND).apply {
+        // The capture thread feeds the live encoder, including while another app is focused.
+        val priority = if (BuildConfig.COMPASS_RECEIVER) Process.THREAD_PRIORITY_DEFAULT
+            else Process.THREAD_PRIORITY_BACKGROUND
+        HandlerThread("Service", priority).apply {
             start()
             serviceLooper = looper
             serviceHandler = Handler(looper)
@@ -333,7 +336,7 @@ class MainService : Service() {
                 h /= scale
                 dpi /= scale
             }
-            if (SCREEN_INFO.width != w) {
+            if (SCREEN_INFO.width != w || SCREEN_INFO.height != h || SCREEN_INFO.scale != scale) {
                 SCREEN_INFO.width = w
                 SCREEN_INFO.height = h
                 SCREEN_INFO.scale = scale
@@ -420,22 +423,28 @@ class MainService : Service() {
                     PixelFormat.RGBA_8888,
                     4
                 ).apply {
-                    setOnImageAvailableListener({ imageReader: ImageReader ->
-                        try {
-                            // If not call acquireLatestImage, listener will not be called again
-                            imageReader.acquireLatestImage().use { image ->
-                                if (image == null || !isStart) return@setOnImageAvailableListener
-                                val planes = image.planes
-                                val buffer = planes[0].buffer
-                                buffer.rewind()
-                                FFI.onVideoFrameUpdate(buffer)
-                            }
-                        } catch (ignored: java.lang.Exception) {
-                        }
-                    }, serviceHandler)
+                    setOnImageAvailableListener(::onScreenImage, serviceHandler)
                 }
             Log.d(logTag, "ImageReader.setOnImageAvailableListener done")
             imageReader?.surface
+        }
+    }
+
+    // Serialize with startCapture/stopCapture: the first frame can arrive before
+    // the native slot is enabled, and callbacks from a previous reader can be late.
+    @Synchronized
+    private fun onScreenImage(reader: ImageReader) {
+        if (!isStart || reader !== imageReader) return
+        val latest = try {
+            reader.acquireLatestImage()
+        } catch (e: IllegalStateException) {
+            Log.w(logTag, "Screen reader unavailable", e)
+            return
+        }
+        latest?.use { image ->
+            val buffer = image.planes[0].buffer
+            buffer.rewind()
+            FFI.onVideoFrameUpdate(buffer)
         }
     }
 

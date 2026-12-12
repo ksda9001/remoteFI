@@ -4018,6 +4018,8 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
+        let compass = crate::common::is_compass_app();
+        let mut last_paint: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
@@ -4061,12 +4063,24 @@ pub fn start_video_thread<F, T>(
                             let format_changed = handler.decoder.format() != format;
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
-                                    video_callback(
-                                        display,
-                                        &mut handler.rgb,
-                                        handler.texture.texture,
-                                        pixelbuffer,
-                                    );
+                                    // Decode every reference frame. While catching up, avoid
+                                    // sending stale pixels to Flutter on every iteration.
+                                    if !compass
+                                        || last_paint.is_none_or(|t| {
+                                            t.elapsed() >= Duration::from_millis(100)
+                                        })
+                                        || video_queue.read().unwrap().is_empty()
+                                    {
+                                        video_callback(
+                                            display,
+                                            &mut handler.rgb,
+                                            handler.texture.texture,
+                                            pixelbuffer,
+                                        );
+                                        if compass {
+                                            last_paint = Some(std::time::Instant::now());
+                                        }
+                                    }
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {

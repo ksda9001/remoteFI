@@ -333,7 +333,7 @@ class MainActivity : FlutterActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         InputService.ctx?.compassGestures?.requestArbitration(enabled)
                     }
-                    result.success(null)
+                    result.success(true)
                 }
                 "init_service" -> {
                     Intent(activity, MainService::class.java).also {

@@ -277,6 +277,8 @@ struct RgbaData {
     // SAFETY: [rgba] is guarded by [rgba_valid], and it's safe to reach [rgba] with `rgba_valid == true`.
     // We must check the `rgba_valid` before reading [rgba].
     data: Vec<u8>,
+    #[cfg(target_os = "android")]
+    pending: Vec<u8>,
     valid: bool,
 }
 
@@ -1116,7 +1118,16 @@ impl InvokeUiSession for FlutterHandler {
 
     #[inline]
     fn next_rgba(&self, _display: usize) {
-        if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&_display) {
+        let mut frames = self.display_rgbas.write().unwrap();
+        if let Some(rgba_data) = frames.get_mut(&_display) {
+            #[cfg(target_os = "android")]
+            if !rgba_data.pending.is_empty() {
+                std::mem::swap(&mut rgba_data.data, &mut rgba_data.pending);
+                rgba_data.pending.clear();
+                drop(frames);
+                self.notify_rgba(_display);
+                return;
+            }
             rgba_data.valid = false;
         }
     }
@@ -1213,6 +1224,12 @@ impl FlutterHandler {
         let mut rgba_write_lock = self.display_rgbas.write().unwrap();
         if let Some(rgba_data) = rgba_write_lock.get_mut(&display) {
             if rgba_data.valid {
+                // Dart borrows data until next_rgba. Keep only the most recent
+                // decoded frame separately, including the last one before idle.
+                #[cfg(target_os = "android")]
+                if crate::common::is_compass_app() {
+                    std::mem::swap(&mut rgba.raw, &mut rgba_data.pending);
+                }
                 return;
             } else {
                 rgba_data.valid = true;
@@ -1226,7 +1243,10 @@ impl FlutterHandler {
             rgba_write_lock.insert(display, rgba_data);
         }
         drop(rgba_write_lock);
+        self.notify_rgba(display);
+    }
 
+    fn notify_rgba(&self, display: usize) {
         let mut is_sent = false;
         let is_multi_sessions = self.is_multi_ui_session();
         for h in self.session_handlers.read().unwrap().values() {
@@ -1254,6 +1274,8 @@ impl FlutterHandler {
         // 2. "displays 0&1" will not send the event. Because it uses texutre render for now.
         if !is_sent {
             if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&display) {
+                #[cfg(target_os = "android")]
+                rgba_data.pending.clear();
                 rgba_data.valid = false;
             }
         }

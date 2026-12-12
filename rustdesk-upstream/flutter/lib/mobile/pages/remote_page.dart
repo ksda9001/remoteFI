@@ -95,6 +95,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
+  Timer? _screenOnlyTimer;
 
   final _blockableOverlayState = BlockableOverlayState();
 
@@ -153,6 +154,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
       _disableAndroidSoftKeyboard(
           isKeyboardVisible: keyboardVisibilityController.isVisible);
+      _restoreScreenOnlyView();
       // Seed shortcut action callbacks once the session is ready, so that
       // global keyboard shortcuts work even if the user never opens the
       // toolbar menu. The returned list is intentionally discarded — the
@@ -186,6 +188,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _screenOnlyTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -221,6 +224,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // The inner logic of `on_voice_call_closed` will check if the voice call is active.
     // Only one client is considered here for now.
     gFFI.chatModel.onVoiceCallClosed("End connection");
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!isAndroid || !bind.isOutgoingOnly()) return;
+    // The keyboard used to enter the host can finish closing after the first frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && gFFI.ffiModel.pi.isSet.isTrue) {
+        gFFI.canvasModel.updateViewStyle();
+      }
+    });
   }
 
   @override
@@ -283,9 +297,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
       );
 
+  void _restoreScreenOnlyView() {
+    if (!mounted || !isAndroid || !bind.isOutgoingOnly()) return;
+    // Android may ignore a fullscreen request for one second after the IME closes.
+    _screenOnlyTimer?.cancel();
+    _screenOnlyTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && !keyboardVisibilityController.isVisible) {
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      }
+    });
+  }
+
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      _restoreScreenOnlyView();
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
           gFFI.ffiModel.pi.version.isNotEmpty) {
@@ -501,6 +527,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         return false;
       },
       child: Scaffold(
+          resizeToAvoidBottomInset: !screenOnly,
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
