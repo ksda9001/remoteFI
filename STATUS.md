@@ -2,7 +2,7 @@
 
 更新日期：2026-12-12
 
-**最新进度**　[本次修复、三模拟器复测与 Gemini 交接](指南针-修复复测.md) 包含最新 x86_64 哈希和未完成项。本轮 AV1 双控、仲裁开关、单台撤销和停止分享通过。ARM64 需重新打包，延迟仍需优化。下文为历史记录，旧 APK 的哈希不适用于此次修复。
+**最新进度**　[本次修复、性能剖析与三模拟器复测](指南针-修复复测.md) 已完成：`CARGO_PROFILE_DEV_OPT_LEVEL=2` 干净重编全套 `x86_64` 与 `arm64-v8a` 四包并全通过 16 KB ELF/ZIP 与签名核验；补测通过 Android 状态栏系统停止与端内停止共享；同会话配对 A/B 中合并显示延迟由 `374.0 ms`（P95 `530 ms`）降至 `338.5 ms`（P95 `458 ms`）。ARM64 真机、硬件 H.265、真实 Tailscale 跨网及手势中自然抬手路径仍须真机验证。下文早先记录中的旧 APK 哈希不再适用，最新哈希以下表为准。
 
 ## Java 原型的 APK 与源码
 
@@ -68,12 +68,12 @@
 - 现有的 `emulator-5570` 已装好 Tailscale 1.106.4。核对了独立 APK 的 SHA-256 和签名，并成功打开应用。实际 tailnet 登录和跨网远控待验证。[Tailscale 官方 APK](https://dl.tailscale.com/stable/)
 - 双端配置见 [指南针安装说明](指南针-安装说明.md)。
 
-### 已构建的 x86‑64 测试包
+### 已构建的 x86‑64 测试包（最新 `-O2` 调试签名版）
 
 | 安装包 | 项目内路径 | SHA-256 |
 | --- | --- | --- |
-| 受控端 | `release/compass-receiver-x86_64-debug.apk` | `746C91C0779B4A56CAB1EFA7FDA71AF1AEC359BF13A453FE36E092EEA873CB07` |
-| 控制端 | `release/compass-controller-x86_64-debug.apk` | `777D15ECD1EC58462EBEAF3546A2CB9A60A0605C5F50ADC7E3523A4DB74C1FA2` |
+| 受控端 | `release/compass-receiver-x86_64-debug.apk` | `EC2EDDDEBAA19A781E5543D4558B002692F07C6B55BA4640C00B0C3C3A2B48DB` |
+| 控制端 | `release/compass-controller-x86_64-debug.apk` | `EAC74F7950BF78C39A15EF35DE811A9F43430C00102494BB475D8B7DA7E6B40B` |
 
 两包均为本地调试签名，APK 签名和 `zipalign -c -P 16 4` 检查通过。APK 清单验证了受控端启用接收服务、控制端停用接收服务。
 
@@ -81,11 +81,11 @@
 - 受控端取消 Android 系统录屏时没有建立投影。再次打开并同意后，`dumpsys media_projection` 显示指南针受控端的投影令牌。点击「停止屏幕分享」后，投影恢复为 `null`。手势仲裁开关在无客户端连接时完成了关、开测试，停留在默认开启状态。
 - 电脑窗口 `Android-Remote-Host` 的顶部可在 Tailscale 和指南针之间切换。测试结束时没有活动投影，Tailscale 在 Android 的 VPN 连接确认界面等待使用者操作，模拟器尚未获取 tailnet IPv4。RustDesk 双客户端同屏输入、手势中途切换、跨网连接和实际编码协商还没有端到端实测。
 
-### 已构建的 ARM64 真机测试包
+### 已构建的 ARM64 真机测试包（最新 `-O2` 调试签名版）
 
 | 安装包 | 项目内路径 | SHA-256 |
 | --- | --- | --- |
-| 受控端 | `release/compass-receiver-arm64-v8a-debug.apk` | `A0BAAB53AB0CA14B5751DCACCD2690BE6A9F5CCB798C18357905ED4CEBD2D128` |
-| 控制端 | `release/compass-controller-arm64-v8a-debug.apk` | `6F33CB158C54DFD164C33252165AEE4E839212885A7983CD92084684C347785D` |
+| 受控端 | `release/compass-receiver-arm64-v8a-debug.apk` | `8833FF0B1D09458FC78EF3D3D643478B1ACB206531D1E3004AD286E270993C01` |
+| 控制端 | `release/compass-controller-arm64-v8a-debug.apk` | `17398DB754A8B406980FC2012087CEDBE6A7CA1F49F5F05C18D30B12791E1FCE` |
 
-两包均为 `arm64-v8a` 调试签名 APK，已验证 v2 签名和 16 KB ZIP 对齐，命名和包分别对应各自的角色。ARM64 RustDesk 原生库的 ELF 加载段均按 16 KB 对齐。FFmpeg 包含 H.265 MediaCodec 编码和解码，AOM 包含 AV1。真机安装、跨网双控和实际编码选择仍待设备测试。
+两包均为最新源码在 `CARGO_PROFILE_DEV_OPT_LEVEL=2` 下顺序构建的 `arm64-v8a` 调试签名 APK，已通过 `apksigner verify`（v1/v2）、`zipalign -c -P 16 4` 与 `aapt dump badging`。ARM64 `librustdesk.so` 全部 ELF `LOAD` 段按 `0x4000`（16 KB）对齐，包含 `Java_ffi_FFI_configureCompassRole`、`Java_ffi_FFI_setCompassProjectionReady`、`ff_hevc_mediacodec_*` 与 `aom_codec_av1_*`。真机安装、跨网双控和 H.265 实际编码选择仍待设备实测。

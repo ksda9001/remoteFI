@@ -16,14 +16,14 @@ use lazy_static::lazy_static;
 use serde::Deserialize;
 use std::ops::Not;
 use std::os::raw::c_void;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
-    static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
+    static ref VIDEO_RAW: VideoFrameRaw = VideoFrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT);
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
@@ -41,7 +41,6 @@ struct FrameRaw {
     ready: bool,
     last_update: Instant,
     timeout: Duration,
-    keep_latest: bool,
     enable: bool,
 }
 
@@ -53,7 +52,6 @@ impl FrameRaw {
             ready: false,
             last_update: Instant::now(),
             timeout,
-            keep_latest: false,
             enable: false,
         }
     }
@@ -76,16 +74,6 @@ impl FrameRaw {
     }
 
     fn take<'a>(&mut self, dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
-        // Each new Android capturer starts with an empty destination. An idle
-        // screen may not repaint when the second controller joins.
-        if self.keep_latest {
-            if !self.enable || self.data.is_empty() || (!self.ready && !dst.is_empty()) {
-                return None;
-            }
-            self.ready = false;
-            dst.clone_from(&self.data);
-            return Some(());
-        }
         if self.enable.not() || !self.ready {
             return None;
         }
@@ -105,8 +93,160 @@ impl FrameRaw {
     }
 }
 
-pub fn get_video_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
-    VIDEO_RAW.lock().ok()?.take(dst, last)
+struct VideoFrameSlot {
+    data: Arc<Vec<u8>>,
+    spare: Option<Vec<u8>>,
+    ready: bool,
+    seq: u64,
+    last_update: Instant,
+    timeout: Duration,
+    keep_latest: bool,
+    enable: bool,
+}
+
+struct VideoFrameRaw {
+    name: &'static str,
+    inner: Mutex<VideoFrameSlot>,
+    cv: Condvar,
+}
+
+impl VideoFrameRaw {
+    fn new(name: &'static str, timeout: Duration) -> Self {
+        Self {
+            name,
+            inner: Mutex::new(VideoFrameSlot {
+                data: Arc::new(Vec::new()),
+                spare: None,
+                ready: false,
+                seq: 0,
+                last_update: Instant::now(),
+                timeout,
+                keep_latest: false,
+                enable: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn set_enable(&self, value: bool, keep_latest: Option<bool>) {
+        let mut slot = self.inner.lock().unwrap();
+        if let Some(keep) = keep_latest {
+            slot.keep_latest = keep;
+        }
+        slot.enable = value;
+        slot.ready = false;
+        slot.data = Arc::new(Vec::new());
+        slot.spare = None;
+        slot.seq = slot.seq.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    fn update(&self, data: *mut u8, len: usize) {
+        if data.is_null() || len == 0 {
+            return;
+        }
+        let mut buf = {
+            let mut slot = self.inner.lock().unwrap();
+            if !slot.enable {
+                return;
+            }
+            slot.spare.take().unwrap_or_default()
+        };
+        let src = unsafe { std::slice::from_raw_parts(data, len) };
+        buf.clear();
+        buf.extend_from_slice(src);
+        let mut slot = self.inner.lock().unwrap();
+        if !slot.enable {
+            if buf.capacity() > 0 && slot.spare.is_none() {
+                slot.spare = Some(buf);
+            }
+            return;
+        }
+        let old = std::mem::replace(&mut slot.data, Arc::new(buf));
+        if let Ok(old_vec) = Arc::try_unwrap(old) {
+            if old_vec.capacity() > 0 {
+                slot.spare = Some(old_vec);
+            }
+        }
+        slot.ready = true;
+        slot.seq = slot.seq.wrapping_add(1);
+        slot.last_update = Instant::now();
+        self.cv.notify_all();
+    }
+
+    fn try_take_locked(
+        name: &'static str,
+        slot: &mut VideoFrameSlot,
+        dst: &mut Arc<Vec<u8>>,
+        last_seq: &mut u64,
+    ) -> bool {
+        // Each new Android capturer starts with an empty destination. An idle
+        // screen may not repaint when the second controller joins.
+        if slot.keep_latest {
+            if !slot.enable || slot.data.is_empty() || (!slot.ready && !dst.is_empty() && *last_seq == slot.seq) {
+                return false;
+            }
+        } else {
+            if !slot.enable || !slot.ready {
+                return false;
+            }
+            if slot.last_update.elapsed() > slot.timeout {
+                log::trace!("Failed to take {} raw,timeout!", name);
+                return false;
+            }
+        }
+        slot.ready = false;
+        *last_seq = slot.seq;
+        let prev = std::mem::replace(dst, Arc::clone(&slot.data));
+        if slot.spare.is_none() {
+            if let Ok(prev_vec) = Arc::try_unwrap(prev) {
+                if prev_vec.capacity() > 0 {
+                    slot.spare = Some(prev_vec);
+                }
+            }
+        }
+        true
+    }
+
+    fn take(&self, dst: &mut Arc<Vec<u8>>, last_seq: &mut u64, timeout: Duration) -> Option<()> {
+        let mut slot = self.inner.lock().ok()?;
+        if Self::try_take_locked(self.name, &mut slot, dst, last_seq) {
+            return Some(());
+        }
+        if timeout.is_zero() || !slot.enable {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return None;
+            };
+            if remaining.is_zero() {
+                return None;
+            }
+            let (guard, wait_res) = self.cv.wait_timeout(slot, remaining).ok()?;
+            slot = guard;
+            if Self::try_take_locked(self.name, &mut slot, dst, last_seq) {
+                return Some(());
+            }
+            if !slot.enable || wait_res.timed_out() {
+                return None;
+            }
+        }
+    }
+}
+
+pub fn get_video_raw_arc(dst: &mut Arc<Vec<u8>>, last_seq: &mut u64, timeout: Duration) -> Option<()> {
+    VIDEO_RAW.take(dst, last_seq, timeout)
+}
+
+pub fn get_video_raw<'a>(dst: &mut Vec<u8>, _last: &mut Vec<u8>) -> Option<()> {
+    let mut arc = Arc::new(Vec::new());
+    let mut seq = 0;
+    VIDEO_RAW.take(&mut arc, &mut seq, Duration::ZERO)?;
+    dst.clear();
+    dst.extend_from_slice(&arc);
+    Some(())
 }
 
 pub fn get_audio_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
@@ -130,7 +270,7 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
     let jb = JByteBuffer::from(buffer);
     if let Ok(data) = env.get_direct_buffer_address(&jb) {
         if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
-            VIDEO_RAW.lock().unwrap().update(data, len);
+            VIDEO_RAW.update(data, len);
         }
     }
 }
@@ -188,9 +328,7 @@ pub extern "system" fn Java_ffi_FFI_setFrameRawEnable(
                 .read()
                 .unwrap()
                 .contains_key(base::config::keys::HARD_COMPASS_ROLE);
-            let mut video = VIDEO_RAW.lock().unwrap();
-            video.keep_latest = compass;
-            video.set_enable(value);
+            VIDEO_RAW.set_enable(value, Some(compass));
         } else if name.eq("audio") {
             AUDIO_RAW.lock().unwrap().set_enable(value);
         }

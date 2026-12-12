@@ -4065,11 +4065,16 @@ pub fn start_video_thread<F, T>(
                                 Ok(true) => {
                                     // Decode every reference frame. While catching up, avoid
                                     // sending stale pixels to Flutter on every iteration.
+                                    let queued = if compass {
+                                        video_queue.read().unwrap().len()
+                                    } else {
+                                        0
+                                    };
                                     if !compass
+                                        || queued <= 1
                                         || last_paint.is_none_or(|t| {
-                                            t.elapsed() >= Duration::from_millis(100)
+                                            t.elapsed() >= Duration::from_millis(33)
                                         })
-                                        || video_queue.read().unwrap().is_empty()
                                     {
                                         video_callback(
                                             display,

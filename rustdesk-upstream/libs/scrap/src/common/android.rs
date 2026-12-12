@@ -3,7 +3,7 @@ use crate::{Frame, Pixfmt};
 use lazy_static::lazy_static;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::{io, time::Duration};
 
 lazy_static! {
@@ -12,16 +12,16 @@ lazy_static! {
 
 pub struct Capturer {
     display: Display,
-    rgba: Vec<u8>,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
+    rgba: Arc<Vec<u8>>,
+    last_seq: u64,
 }
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
         Ok(Capturer {
             display,
-            rgba: Vec::new(),
-            saved_raw_data: Vec::new(),
+            rgba: Arc::new(Vec::new()),
+            last_seq: 0,
         })
     }
 
@@ -35,15 +35,18 @@ impl Capturer {
 }
 
 impl crate::TraitCapturer for Capturer {
-    fn frame<'a>(&'a mut self, _timeout: Duration) -> io::Result<Frame<'a>> {
-        if get_video_raw(&mut self.rgba, &mut self.saved_raw_data).is_some() {
+    fn frame<'a>(&'a mut self, timeout: Duration) -> io::Result<Frame<'a>> {
+        if get_video_raw_arc(&mut self.rgba, &mut self.last_seq, timeout).is_some()
+            && self.height() > 0
+            && self.rgba.len() >= self.width() * self.height() * 4
+        {
             Ok(Frame::PixelBuffer(PixelBuffer::new(
                 &self.rgba,
                 self.width(),
                 self.height(),
             )))
         } else {
-            return Err(io::ErrorKind::WouldBlock.into());
+            Err(io::ErrorKind::WouldBlock.into())
         }
     }
 }

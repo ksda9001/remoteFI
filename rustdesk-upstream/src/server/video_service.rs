@@ -177,14 +177,20 @@ struct VideoFrameController {
     display_idx: usize,
     cur: Instant,
     send_conn_ids: HashSet<i32>,
+    runtime: hbb_common::tokio::runtime::Runtime,
 }
 
 impl VideoFrameController {
     fn new(display_idx: usize) -> Self {
+        let runtime = hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("Failed to create VideoFrameController runtime");
         Self {
             display_idx,
             cur: Instant::now(),
             send_conn_ids: HashSet::new(),
+            runtime,
         }
     }
 
@@ -203,8 +209,7 @@ impl VideoFrameController {
         }
     }
 
-    #[tokio::main(flavor = "current_thread")]
-    async fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
+    fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
         if self.send_conn_ids.is_empty() {
             return;
         }
@@ -222,30 +227,32 @@ impl VideoFrameController {
                 }
             }
         };
-        let mut receiver_guard = receiver.lock().await;
-        match tokio::time::timeout(timeout_dur, receiver_guard.recv()).await {
-            Err(_) => {
-                // break if timeout
-                // log::error!("blocking wait frame receiving timeout {}", timeout_millis);
-            }
-            Ok(Some((id, instant))) => {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
+        self.runtime.block_on(async {
+            let mut receiver_guard = receiver.lock().await;
+            match tokio::time::timeout(timeout_dur, receiver_guard.recv()).await {
+                Err(_) => {
+                    // break if timeout
+                    // log::error!("blocking wait frame receiving timeout {}", timeout_millis);
                 }
-                fetched_conn_ids.insert(id);
-            }
-            Ok(None) => {
-                // this branch would never be reached
-            }
-        }
-        while !receiver_guard.is_empty() {
-            if let Some((id, instant)) = receiver_guard.recv().await {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
+                Ok(Some((id, instant))) => {
+                    if let Some(tm) = instant {
+                        log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
+                    }
+                    fetched_conn_ids.insert(id);
                 }
-                fetched_conn_ids.insert(id);
+                Ok(None) => {
+                    // this branch would never be reached
+                }
             }
-        }
+            while !receiver_guard.is_empty() {
+                if let Some((id, instant)) = receiver_guard.recv().await {
+                    if let Some(tm) = instant {
+                        log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
+                    }
+                    fetched_conn_ids.insert(id);
+                }
+            }
+        });
     }
 }
 
@@ -866,13 +873,14 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
+                    let frame_ms = start.elapsed().as_millis() as i64;
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
                         &sp,
                         frame,
-                        ms,
+                        frame_ms,
                         &mut encoder,
                         recorder.clone(),
                         &mut encode_fail_counter,

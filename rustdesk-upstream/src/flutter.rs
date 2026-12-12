@@ -279,6 +279,8 @@ struct RgbaData {
     data: Vec<u8>,
     #[cfg(target_os = "android")]
     pending: Vec<u8>,
+    #[cfg(target_os = "android")]
+    pending_valid: bool,
     valid: bool,
 }
 
@@ -1121,9 +1123,9 @@ impl InvokeUiSession for FlutterHandler {
         let mut frames = self.display_rgbas.write().unwrap();
         if let Some(rgba_data) = frames.get_mut(&_display) {
             #[cfg(target_os = "android")]
-            if !rgba_data.pending.is_empty() {
+            if rgba_data.pending_valid {
                 std::mem::swap(&mut rgba_data.data, &mut rgba_data.pending);
-                rgba_data.pending.clear();
+                rgba_data.pending_valid = false;
                 drop(frames);
                 self.notify_rgba(_display);
                 return;
@@ -1229,6 +1231,7 @@ impl FlutterHandler {
                 #[cfg(target_os = "android")]
                 if crate::common::is_compass_app() {
                     std::mem::swap(&mut rgba.raw, &mut rgba_data.pending);
+                    rgba_data.pending_valid = true;
                 }
                 return;
             } else {
@@ -1275,7 +1278,9 @@ impl FlutterHandler {
         if !is_sent {
             if let Some(rgba_data) = self.display_rgbas.write().unwrap().get_mut(&display) {
                 #[cfg(target_os = "android")]
-                rgba_data.pending.clear();
+                {
+                    rgba_data.pending_valid = false;
+                }
                 rgba_data.valid = false;
             }
         }

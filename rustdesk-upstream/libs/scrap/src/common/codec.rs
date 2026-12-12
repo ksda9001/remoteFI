@@ -736,9 +736,11 @@ impl Decoder {
                 last_frame = frame;
             }
         }
-        for frame in decoder.flush()? {
-            drop(last_frame);
-            last_frame = frame;
+        if last_frame.is_null() {
+            for frame in decoder.flush()? {
+                drop(last_frame);
+                last_frame = frame;
+            }
         }
         if last_frame.is_null() {
             Ok(false)
@@ -763,9 +765,11 @@ impl Decoder {
                 last_frame = frame;
             }
         }
-        for frame in decoder.flush()? {
-            drop(last_frame);
-            last_frame = frame;
+        if last_frame.is_null() {
+            for frame in decoder.flush()? {
+                drop(last_frame);
+                last_frame = frame;
+            }
         }
         if last_frame.is_null() {
             Ok(false)
